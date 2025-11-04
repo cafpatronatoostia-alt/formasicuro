@@ -1,0 +1,145 @@
+
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Formasicuro – Archivio PDF con inviti</title>
+    <style>
+      :root{--border:#eee;--muted:#666}
+      body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu;max-width:960px;margin:40px auto;padding:0 16px;color:#111}
+      header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+      .card{border:1px solid var(--border);border-radius:12px;padding:16px;margin:12px 0}
+      input,button{font:inherit;padding:8px 10px;border:1px solid #ddd;border-radius:8px}
+      button{cursor:pointer}
+      table{border-collapse:collapse;width:100%}
+      th,td{border-bottom:1px solid var(--border);padding:8px;text-align:left}
+      .muted{color:var(--muted)}
+      code{background:#f6f8fa;padding:2px 6px;border-radius:6px}
+      a{color:inherit}
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Formasicuro</h1>
+      <div>
+        <input id="admin" type="password" placeholder="Password admin" />
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>Carica PDF</h2>
+      <form id="upload-form">
+        <input name="pdf" type="file" accept="application/pdf" required />
+        <button type="submit">Carica</button>
+      </form>
+      <p id="msg" class="muted"></p>
+    </section>
+
+    <section class="card">
+      <h2>File</h2>
+      <table>
+        <thead><tr><th>ID</th><th>Nome</th><th>Dimensione</th><th>Data</th><th></th></tr></thead>
+        <tbody id="files-body"><tr><td colspan="5" class="muted">Caricamento…</td></tr></tbody>
+      </table>
+    </section>
+
+    <section id="invites-section" class="card" style="display:none">
+      <h2>Inviti per file <span id="file-id"></span></h2>
+      <form id="invite-form" style="margin-bottom:8px">
+        <input name="expiresAt" type="datetime-local" />
+        <input name="maxDownloads" type="number" min="1" placeholder="Limite download" />
+        <button>Crea invito</button>
+      </form>
+      <table>
+        <thead><tr><th>Token</th><th>Link</th><th>Download</th><th>Limite</th><th>Scadenza</th><th>Stato</th></tr></thead>
+        <tbody id="invites-body"><tr><td colspan="6" class="muted">—</td></tr></tbody>
+      </table>
+    </section>
+
+    <script>
+      const fmt = (d)=> {
+        try{ return new Date(d).toISOString().slice(0,16).replace('T',' ') } catch{ return '—' }
+      }
+      const adminInput = document.getElementById('admin')
+      const filesBody = document.getElementById('files-body')
+      const invitesBody = document.getElementById('invites-body')
+      const invitesSection = document.getElementById('invites-section')
+      const fileIdSpan = document.getElementById('file-id')
+      const msg = document.getElementById('msg')
+
+      async function refreshFiles(){
+        const res = await fetch('/api/files')
+        const data = await res.json()
+        const rows = (data.files||[]).map(f=>{
+          const size = (f.size/1024).toFixed(1)+' KB'
+          const when = fmt(f.uploadedAt)
+          return `<tr>
+            <td>${f.id}</td>
+            <td>${f.originalName}</td>
+            <td>${size}</td>
+            <td>${when}</td>
+            <td><button data-id="${f.id}" class="show-invites">Inviti</button></td>
+          </tr>`
+        }).join('')
+        filesBody.innerHTML = rows || '<tr><td colspan="5" class="muted">Nessun file</td></tr>'
+        document.querySelectorAll('.show-invites').forEach(btn=>{
+          btn.addEventListener('click', ()=> loadInvites(btn.getAttribute('data-id')) )
+        })
+      }
+
+      async function loadInvites(fileId){
+        invitesSection.style.display = ''
+        fileIdSpan.textContent = fileId
+        const res = await fetch('/api/invites/'+fileId)
+        const data = await res.json()
+        const now = Date.now()
+        invitesBody.innerHTML = (data.invites||[]).map(i=>{
+          const link = location.origin + '/i/' + i.token
+          const expired = i.expiresAt && new Date(i.expiresAt).getTime()<now
+          const limit = i.maxDownloads && (i.downloads||0) >= i.maxDownloads
+          const status = expired ? 'scaduto' : (limit ? 'limite raggiunto' : 'attivo')
+          return `<tr>
+            <td><code>${i.token}</code></td>
+            <td><a href="${link}" target="_blank" rel="noreferrer">${link}</a></td>
+            <td>${i.downloads||0}</td>
+            <td>${i.maxDownloads??'—'}</td>
+            <td>${i.expiresAt ? fmt(i.expiresAt) : '—'}</td>
+            <td>${status}</td>
+          </tr>`
+        }).join('') || '<tr><td colspan="6" class="muted">Nessun invito</td></tr>'
+      }
+
+      document.getElementById('upload-form').addEventListener('submit', async (e)=>{
+        e.preventDefault()
+        const fd = new FormData(e.target)
+        fd.append('admin', adminInput.value || '')
+        msg.textContent = 'Caricamento…'
+        try{
+          const res = await fetch('/api/upload', { method:'POST', body: fd })
+          const out = await res.json().catch(()=>({}))
+          if(!res.ok) throw new Error(out.error||'Errore upload')
+          msg.textContent = 'Caricato: ' + (out.file?.originalName||'PDF')
+          await refreshFiles()
+          await loadInvites(out.file.id)
+          e.target.reset()
+        }catch(err){
+          msg.textContent = err.message
+        }
+      })
+
+      document.getElementById('invite-form').addEventListener('submit', async (e)=>{
+        e.preventDefault()
+        const fd = new FormData(e.target)
+        fd.append('admin', adminInput.value || '')
+        fd.append('fileId', fileIdSpan.textContent)
+        const res = await fetch('/api/invite', { method:'POST', body: fd })
+        const out = await res.json().catch(()=>({}))
+        if(!res.ok){ alert(out.error||'Errore invito'); return }
+        await loadInvites(fileIdSpan.textContent)
+      })
+
+      refreshFiles()
+    </script>
+  </body>
+</html>
